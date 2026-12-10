@@ -5,6 +5,11 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// Release signing comes from environment variables, so no keystore or password is ever
+// stored in the repo. The GitHub release workflow sets them from repository secrets.
+// Without them, release builds are simply unsigned; debug builds are unaffected.
+val releaseKeystore: String? = System.getenv("PENSCRIBE_KEYSTORE_PATH")
+
 android {
     namespace = "com.penscribe"
     compileSdk = 36
@@ -18,9 +23,23 @@ android {
         versionName = "0.1"
     }
 
+    signingConfigs {
+        releaseKeystore?.let { path ->
+            create("release") {
+                storeFile = file(path)
+                storePassword = System.getenv("PENSCRIBE_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("PENSCRIBE_KEY_ALIAS")
+                keyPassword = System.getenv("PENSCRIBE_KEY_PASSWORD")
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
+            if (releaseKeystore != null) {
+                signingConfig = signingConfigs.getByName("release")
+            }
         }
     }
 

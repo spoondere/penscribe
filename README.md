@@ -145,6 +145,45 @@ support pen writing or editing gestures. That has to be fixed in the app.
 | `MIN_REVERSALS` | `ScratchDetector.kt` | Direction changes for a back-and-forth scratch |
 | `MIN_WAVES` | `ScratchDetector.kt` | Direction changes for a wavy scratch |
 
+## Releasing
+
+`.github/workflows/release.yml` builds a signed APK on GitHub. Pushing a tag such as `v1.0`
+builds it and publishes it as a GitHub Release. You can also run it by hand from the
+**Actions** tab, which just builds the APK and attaches it to the run.
+
+**One-time setup:**
+
+1. Create a release keystore if you don't have one: in Android Studio, **Build → Generate
+   Signed App Bundle / APK → APK → Create new…**. Keep the `.jks` file and its passwords
+   somewhere safe outside the repo: every future update must be signed with the same key.
+2. Encode the keystore as text. In PowerShell:
+   ```powershell
+   [Convert]::ToBase64String([IO.File]::ReadAllBytes("C:\path\to\release.jks")) | Set-Clipboard
+   ```
+   On macOS or Linux: `base64 -i release.jks | pbcopy` (or `base64 -w0 release.jks`).
+3. In the GitHub repo, go to **Settings → Secrets and variables → Actions** and add:
+
+   | Secret | Value |
+   |---|---|
+   | `KEYSTORE_BASE64` | The encoded keystore from step 2 |
+   | `KEYSTORE_PASSWORD` | Keystore password |
+   | `KEY_ALIAS` | Key alias (e.g. `key0`) |
+   | `KEY_PASSWORD` | Key password |
+
+**Each release:**
+
+1. Increase `versionCode` (and update `versionName`) in `app/build.gradle.kts`, and commit.
+2. Tag and push:
+   ```
+   git tag v1.0
+   git push origin v1.0
+   ```
+3. The Release appears with `Penscribe-v1.0.apk` attached a few minutes later.
+
+To sign a release build on your own machine instead, set the same values as the environment
+variables `PENSCRIBE_KEYSTORE_PATH`, `PENSCRIBE_KEYSTORE_PASSWORD`, `PENSCRIBE_KEY_ALIAS` and
+`PENSCRIBE_KEY_PASSWORD` before running `gradlew assembleRelease`.
+
 ## AI disclosure
 
 Penscribe was built with some AI assistance. I directed the design and gestures, and built and tested
