@@ -14,6 +14,17 @@ class PadRoot @JvmOverloads constructor(
     attrs: AttributeSet? = null,
 ) : FrameLayout(context, attrs) {
 
+    /** A touch landed outside the pad (in the app underneath). */
+    var onOutsideTouch: (() -> Unit)? = null
+
+    override fun onTouchEvent(event: android.view.MotionEvent): Boolean {
+        if (event.actionMasked == android.view.MotionEvent.ACTION_OUTSIDE) {
+            onOutsideTouch?.invoke()
+            return false
+        }
+        return super.onTouchEvent(event)
+    }
+
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         val mode = MeasureSpec.getMode(heightMeasureSpec)
         val height = when (mode) {

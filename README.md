@@ -19,6 +19,9 @@ Handwriting recognition runs on the device. Penscribe never sends what you write
 | **Vertical line** inside a word | Splits it (adds a space) |
 | **⊔ space mark**: down, across, **hold** at the bottom-right corner until an orange dot appears, then up | Types a space where you drew it, or at the cursor in an empty field. Without the hold it's read as a "u" |
 
+**Palm rejection:** only the pen writes. A palm or finger resting on the screen while you
+write is ignored, and can't interrupt or erase a stroke in progress.
+
 ### Options
 
 On Penscribe's setup screen:
@@ -29,6 +32,12 @@ On Penscribe's setup screen:
   over ink rubs it out, scratching an empty pad deletes the last word, and the ⊔ mark types a
   space. The pad only inks with the pen, so a resting hand doesn't draw. Writing directly in
   fields still works while the pad is on.
+- **Boox fast ink** (Boox tablets only, on by default). The e-ink display draws your pen's
+  line itself as you write, so it keeps up with the nib instead of trailing behind. The status
+  box under the switch shows whether it's working. It checks itself: if the display isn't
+  drawing your strokes, it switches off and normal ink takes over, without losing anything.
+  The first stroke of each writing session is drawn normally, because Android only hands the
+  pen to Penscribe once that stroke has started.
 - **Password fields.** Android doesn't allow pen writing in password fields, so choose what
   Penscribe does there:
   - **Penscribe's typing keypad** (default): a plain keypad with letters, numbers and
@@ -99,6 +108,9 @@ support pen writing or editing gestures. That has to be fixed in the app.
 
 ### Boox tablets
 
+- **Fast ink.** If ink flickers, lands in the wrong place, or the status box says it switched
+  itself off, turn **Boox fast ink** off and on to try again, or leave it off. Logs:
+  `adb logcat -s PenscribeFastInk:* RawInputReader:*`.
 - **Refresh mode.** In the Boox app optimisation settings for Penscribe, choose the fastest
   refresh mode so the ink keeps up with the pen.
 - **Boox pen features.** If Boox's own pen shortcuts or floating toolbar take over the pen in
@@ -147,7 +159,12 @@ support pen writing or editing gestures. That has to be fixed in the app.
 5. The **floating pad** is the keyboard's own view, in a keyboard window stretched to cover
    the screen. `onComputeInsets` reports that the keyboard takes up no space (so the app isn't
    resized) and that only the pad's rectangle is touchable, so everything else reaches the app.
-6. 1.5 s after the last stroke, the session ends and the pen goes back to tapping and scrolling.
+6. **Boox fast ink** (`FastInk`, `BooxInk`): on Boox tablets, the Onyx pen SDK's `TouchHelper`
+   has the e-ink controller draw the live line over the pad, or over the whole screen during a
+   writing session. Penscribe still uses its own pen points; the SDK only draws the preview and
+   reports pen-downs, which is how Penscribe checks it's working. All Onyx calls are in
+   `BooxInk`, created only on Boox, and `PenscribeApp` opens the hidden APIs the SDK needs.
+7. 1.5 s after the last stroke, the session ends and the pen goes back to tapping and scrolling.
 
 ### Project structure
 
@@ -161,6 +178,10 @@ support pen writing or editing gestures. That has to be fixed in the app.
 | `PasswordKeypad.kt` | The typing keypad for password fields |
 | `Spacing.kt` | Decides when a recognised word needs a space before it |
 | `SettingsActivity.kt` | Setup checklist, language, options and a box to try writing in |
+| `FastInk.kt` | Boox fast ink: when to switch it on and off, self-check, status |
+| `BooxInk.kt` | The only file using the Onyx Boox pen SDK |
+| `PenscribeApp.kt` | Opens the hidden Android APIs the Boox SDK needs (Boox only) |
+| `PadRoot.kt` | The floating pad's full-screen container |
 | `Prefs.kt` | Saved settings |
 
 ### Tuning
@@ -223,5 +244,6 @@ it on a real device (Boox Note Air 6c). Please report bugs through Issues.
 
 Apache License 2.0. See [LICENSE](LICENSE).
 
-Penscribe uses Google ML Kit, which is provided under Google's own terms and is not covered by
-this licence.
+Penscribe uses Google ML Kit and the Onyx Boox pen SDK, which are provided under their makers'
+own terms and are not covered by this licence. It also uses
+[HiddenApiBypass](https://github.com/LSPosed/AndroidHiddenApiBypass) (Apache 2.0) on Boox tablets.

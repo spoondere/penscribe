@@ -105,6 +105,34 @@
             android:text="Floating writing pad: tapping a text field opens a pad you can drag anywhere, for fields near the screen edge or in awkward spots"
             android:textColor="@color/ink"
             android:textSize="14sp" />
+        <!-- Boox tablets only (hidden elsewhere). -->
+        <LinearLayout
+            android:id="@+id/fast_ink_group"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:visibility="gone">
+            <CheckBox
+                android:id="@+id/fast_ink"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:buttonTint="@color/accent"
+                android:fontFamily="monospace"
+                android:text="Boox fast ink: the e-ink display draws your pen's line itself as you write, so it keeps up with the nib. Turn off if ink flickers or lands in the wrong place"
+                android:textColor="@color/ink"
+                android:textSize="14sp" />
+            <TextView
+                android:id="@+id/fast_ink_status"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/field"
+                android:fontFamily="monospace"
+                android:textColor="@color/muted"
+                android:textSize="12sp" />
+        </LinearLayout>
+
         <TextView
             style="@style/Body"
             android:layout_marginTop="16dp"

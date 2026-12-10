@@ -67,6 +67,13 @@ class PenscribeIme : InputMethodService(), InkView.Listener, PasswordKeypad.List
     private val main = Handler(Looper.getMainLooper())
     private val recognizer = InkRecognizer()
 
+    /** Boox fast ink, for whichever surface is in use (only does anything on Boox tablets). */
+    private val fastInk by lazy { FastInk(this) }
+
+    /** A direct-writing session is open (fast ink belongs to it, not the pad, meanwhile). */
+    private var directSession = false
+    private val armPadRunnable = Runnable { armPadFastInk() }
+
     /** Ink view in the system's handwriting window (direct writing on fields). */
     private var directInk: InkView? = null
     private var attachedWindow: Window? = null
@@ -102,6 +109,7 @@ class PenscribeIme : InputMethodService(), InkView.Listener, PasswordKeypad.List
 
     override fun onDestroy() {
         main.removeCallbacksAndMessages(null)
+        fastInk.release()
         recognizer.close()
         super.onDestroy()
     }
@@ -125,10 +133,17 @@ class PenscribeIme : InputMethodService(), InkView.Listener, PasswordKeypad.List
         // Bar, pad or keypad, depending on the field and the settings.
         if (wantedMode(info) != mode) setInputView(onCreateInputView())
         configureImeWindow()
+        if (mode == Mode.PAD) scheduleArmPad()
         statusView?.text = statusLine(recognizer.status)
     }
 
+    override fun onWindowHidden() {
+        super.onWindowHidden()
+        disarmPadFastInk()
+    }
+
     override fun onFinishInputView(finishingInput: Boolean) {
+        disarmPadFastInk()
         // Typing the pad's leftover ink into the field before it closes.
         padInk?.let { if (!it.isEmpty) recognizePending(it) }
         super.onFinishInputView(finishingInput)
@@ -256,6 +271,8 @@ class PenscribeIme : InputMethodService(), InkView.Listener, PasswordKeypad.List
         if (mode == Mode.PAD) {
             win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+            // Hear about the first touch outside the pad (see PadRoot.onOutsideTouch).
+            win.addFlags(WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH)
         }
     }
 
@@ -297,6 +314,15 @@ class PenscribeIme : InputMethodService(), InkView.Listener, PasswordKeypad.List
 
         root.findViewById<View>(R.id.pad_close).setOnClickListener { requestHideSelf(0) }
 
+        // After writing with fast ink, the e-ink panel can stay in its fast mode, which can stop
+        // swipes working in the app. The first touch outside the pad releases it.
+        (root as? PadRoot)?.onOutsideTouch = {
+            if (padWroteFast) {
+                padWroteFast = false
+                fastInk.cycleRenderer()
+            }
+        }
+
         // Size and place the pad once the screen size is known, and again on rotation.
         root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
             if (r - l != or_ - ol || b - t != ob - ot) root.post { placePad(root, padView) }
@@ -311,11 +337,15 @@ class PenscribeIme : InputMethodService(), InkView.Listener, PasswordKeypad.List
                 MotionEvent.ACTION_DOWN -> {
                     grabX = e.rawX - lp.leftMargin
                     grabY = e.rawY - lp.topMargin
+                    disarmPadFastInk() // re-armed where the pad lands
                 }
                 MotionEvent.ACTION_MOVE -> {
                     moveSnapped(root, padView, (e.rawX - grabX).toInt(), (e.rawY - grabY).toInt())
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> savePadPosition(root, padView)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    savePadPosition(root, padView)
+                    scheduleArmPad()
+                }
             }
             true
         }
@@ -334,6 +364,7 @@ class PenscribeIme : InputMethodService(), InkView.Listener, PasswordKeypad.List
             val freeX = (root.width - padView.width).coerceAtLeast(0)
             val freeY = (root.height - padView.height).coerceAtLeast(0)
             moveSnapped(root, padView, (fx * freeX).toInt(), (fy * freeY).toInt())
+            scheduleArmPad()
         }
     }
 
@@ -351,6 +382,43 @@ class PenscribeIme : InputMethodService(), InkView.Listener, PasswordKeypad.List
         val freeX = (root.width - padView.width).coerceAtLeast(1)
         val freeY = (root.height - padView.height).coerceAtLeast(1)
         Prefs.setPadPosition(this, lp.leftMargin.toFloat() / freeX, lp.topMargin.toFloat() / freeY)
+    }
+
+    // ---------------------------------------------------------------- Boox fast ink
+
+    /** Arms fast ink over the pad once it has settled (debounced, so dragging doesn't re-arm). */
+    private fun scheduleArmPad() {
+        if (!FastInk.supported) return
+        main.removeCallbacks(armPadRunnable)
+        main.postDelayed(armPadRunnable, 150)
+    }
+
+    private fun armPadFastInk() {
+        val ink = padInk ?: return
+        val decor = window.window?.decorView ?: return
+        if (mode != Mode.PAD || directSession || !ink.isShown || ink.width == 0) return
+        val loc = IntArray(2)
+        ink.getLocationOnScreen(loc)
+        val area = android.graphics.Rect(loc[0], loc[1], loc[0] + ink.width, loc[1] + ink.height)
+        ink.fastInk = fastInk.arm(decor, area, ink.inkWidthPx)
+    }
+
+    private fun disarmPadFastInk() {
+        main.removeCallbacks(armPadRunnable)
+        val ink = padInk ?: return
+        if (ink.fastInk) {
+            ink.fastInk = false
+            fastInk.disarm()
+        }
+    }
+
+    /** The pad has been written on with fast ink since the panel was last released. */
+    private var padWroteFast = false
+
+    /** Fast ink switched itself off: draw live ink normally everywhere again. */
+    private fun fastInkGaveUp() {
+        directInk?.fastInk = false
+        padInk?.fastInk = false
     }
 
     // ---------------------------------------------------------------- direct writing session
@@ -389,6 +457,21 @@ class PenscribeIme : InputMethodService(), InkView.Listener, PasswordKeypad.List
         sessionStrokes = 0
         // Ink left from a previous session is typed rather than wiped.
         recognizePending(view)
+
+        // Boox fast ink over the whole screen for this session (the pad's gives way meanwhile).
+        directSession = true
+        view.fastInk = false // the stroke that started the session is already under way
+        if (FastInk.supported) {
+            disarmPadFastInk()
+            val decor = window.decorView
+            decor.post {
+                if (!directSession) return@post
+                val loc = IntArray(2)
+                decor.getLocationOnScreen(loc)
+                val area = android.graphics.Rect(loc[0], loc[1], loc[0] + decor.width, loc[1] + decor.height)
+                view.fastInk = fastInk.arm(decor, area, view.inkWidthPx)
+            }
+        }
         return true // accept the session; Android now routes pen events to our ink window
     }
 
@@ -432,6 +515,9 @@ class PenscribeIme : InputMethodService(), InkView.Listener, PasswordKeypad.List
 
     override fun onFinishStylusHandwriting() {
         main.removeCallbacks(endSessionRunnable)
+        directSession = false
+        directInk?.let { if (it.fastInk) { it.fastInk = false; fastInk.disarm() } }
+        if (mode == Mode.PAD && isInputViewShown) scheduleArmPad()
         // Don't lose a word written just before the session ended.
         directInk?.let {
             if (pendingView === it) main.removeCallbacks(recognizeRunnable)
@@ -455,6 +541,10 @@ class PenscribeIme : InputMethodService(), InkView.Listener, PasswordKeypad.List
 
         val onPad = view === padInk
         val pendingOthers = view.snapshot().any { it !== stroke && it !in inFlight }
+        if (view.fastInk) {
+            fastInk.checkStroke(stroke.points.first().t) { fastInkGaveUp() }
+            if (onPad) padWroteFast = true
+        }
 
         if (view === directInk) {
             sessionStrokes++

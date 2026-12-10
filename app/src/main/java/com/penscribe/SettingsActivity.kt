@@ -47,6 +47,18 @@ class SettingsActivity : Activity() {
             isChecked = Prefs.floatingPad(this@SettingsActivity)
             setOnCheckedChangeListener { _, on -> Prefs.setFloatingPad(this@SettingsActivity, on) }
         }
+        if (FastInk.supported) {
+            findViewById<android.view.View>(R.id.fast_ink_group).visibility = android.view.View.VISIBLE
+            findViewById<android.widget.CheckBox>(R.id.fast_ink).apply {
+                isChecked = Prefs.fastInk(this@SettingsActivity)
+                setOnCheckedChangeListener { _, on ->
+                    Prefs.setFastInk(this@SettingsActivity, on)
+                    if (on) FastInk.reset()
+                    refreshFastInkStatus()
+                }
+            }
+        }
+
         findViewById<android.widget.RadioGroup>(R.id.password_mode).apply {
             check(
                 if (Prefs.passwordUsesKeypad(this@SettingsActivity)) R.id.password_keypad
@@ -92,7 +104,13 @@ class SettingsActivity : Activity() {
         })
     }
 
+    private fun refreshFastInkStatus() {
+        if (!FastInk.supported) return
+        findViewById<TextView>(R.id.fast_ink_status).text = FastInk.status(this)
+    }
+
     private fun refreshHealth() {
+        refreshFastInkStatus()
         val enabled = imm.enabledInputMethodList.any { it.packageName == packageName }
         val currentId = Settings.Secure.getString(contentResolver, Settings.Secure.DEFAULT_INPUT_METHOD)
         val active = currentId?.startsWith("$packageName/") == true

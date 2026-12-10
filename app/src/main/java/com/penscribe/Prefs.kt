@@ -74,4 +74,13 @@ object Prefs {
     fun setPadPosition(context: Context, x: Float, y: Float) {
         prefs(context).edit().putFloat(KEY_PAD_X, x).putFloat(KEY_PAD_Y, y).apply()
     }
+
+    private const val KEY_FAST_INK = "fast_ink"
+
+    /** Boox fast ink (only used on Boox tablets). On by default. */
+    fun fastInk(context: Context): Boolean = prefs(context).getBoolean(KEY_FAST_INK, true)
+
+    fun setFastInk(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_FAST_INK, on).apply()
+    }
 }

@@ -10,8 +10,8 @@ import android.view.MotionEvent
 import android.view.View
 
 /**
- * Transparent full-screen view that lives in the IME's stylus handwriting window.
- * It draws the pen strokes and reports each finished stroke to [listener].
+ * Draws pen strokes and reports each finished stroke to [listener]. Used full-screen in the
+ * system's handwriting window (direct writing) and inside the floating pad.
  */
 @SuppressLint("ViewConstructor")
 class InkView(context: Context) : View(context) {
@@ -22,10 +22,29 @@ class InkView(context: Context) : View(context) {
     }
 
     /**
-     * Ignore finger touches and only ink with the pen. Used by the floating pad, so a hand
-     * resting on the pad doesn't draw.
+     * Palm rejection: only the pen inks. Fingers and a resting palm are ignored (and swallowed,
+     * so they don't reach anything else), and a palm landing mid-stroke can't interrupt the
+     * pen's stroke. On by default; there's no reason to ink with a finger in Penscribe.
      */
-    var stylusOnly = false
+    var stylusOnly = true
+
+    /**
+     * Boox fast ink is drawing the live line, so don't draw the stroke in progress here (two
+     * drawings would fight over the e-ink panel). The finished stroke is drawn on pen-up.
+     */
+    var fastInk = false
+
+    /** Whether the stroke in progress is drawn live by this view (decided at pen-down). */
+    private var liveDraw = true
+
+    /** Ink line width in pixels, so fast ink can match it. */
+    val inkWidthPx: Float get() = paint.strokeWidth
+
+    /** The pointer currently inking, so a palm's pointer in the same event is ignored. */
+    private var penPointerId = -1
+
+    /** Finger and palm touches ignored, shown in diagnostics. */
+    private var ignoredTouches = 0
 
     var listener: Listener? = null
 
@@ -119,64 +138,95 @@ class InkView(context: Context) : View(context) {
         invalidate()
     }
 
+    private fun isPen(event: MotionEvent, index: Int): Boolean {
+        if (!stylusOnly) return true
+        val tool = event.getToolType(index)
+        return tool == MotionEvent.TOOL_TYPE_STYLUS || tool == MotionEvent.TOOL_TYPE_ERASER
+    }
+
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        if (stylusOnly && event.actionMasked == MotionEvent.ACTION_DOWN) {
-            val tool = event.getToolType(0)
-            if (tool != MotionEvent.TOOL_TYPE_STYLUS && tool != MotionEvent.TOOL_TYPE_ERASER) {
-                return false
-            }
-        }
-        if (showDiagnostics) recordDiagnostics(event)
         when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
+            MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
+                val index = event.actionIndex
+                if (!isPen(event, index)) {
+                    ignoredTouches++
+                    return true // a finger or palm: swallow it, never ink
+                }
+                if (current != null) return true // already inking with the pen
+                penPointerId = event.getPointerId(index)
+                liveDraw = !fastInk
+                if (showDiagnostics) recordDiagnostics(event, index)
                 // Where this view really sits on screen. Pen events normally arrive in this
                 // view's coordinates, but on some devices they arrive in full-screen terms
                 // instead; converting from screen coordinates is right in both cases.
                 getLocationOnScreen(screenPos)
+                val x = localX(event, event.getX(index))
+                val y = localY(event, event.getY(index))
                 current = InkStroke(screenPos[0].toFloat(), screenPos[1].toFloat()).also {
-                    it.add(localX(event, event.x), localY(event, event.y), event.eventTime)
+                    it.add(x, y, event.eventTime)
                 }
                 holdAnchorX = Float.NaN // force the first trackHold to start the timer
-                trackHold(localX(event, event.x), localY(event, event.y))
+                trackHold(x, y)
                 listener?.onStrokeStarted(this)
             }
 
             MotionEvent.ACTION_MOVE -> {
                 val stroke = current ?: return true
+                val index = event.findPointerIndex(penPointerId)
+                // The pen and a palm can arrive as separate event streams that both number
+                // their first pointer 0, so check it's really the pen moving.
+                if (index < 0 || !isPen(event, index)) return true
                 // Batched samples give smoother lines than the latest point alone.
                 for (i in 0 until event.historySize) {
                     stroke.add(
-                        localX(event, event.getHistoricalX(i)),
-                        localY(event, event.getHistoricalY(i)),
+                        localX(event, event.getHistoricalX(index, i)),
+                        localY(event, event.getHistoricalY(index, i)),
                         event.getHistoricalEventTime(i),
                     )
                 }
-                stroke.add(localX(event, event.x), localY(event, event.y), event.eventTime)
-                trackHold(localX(event, event.x), localY(event, event.y))
+                val x = localX(event, event.getX(index))
+                val y = localY(event, event.getY(index))
+                stroke.add(x, y, event.eventTime)
+                trackHold(x, y)
             }
 
-            MotionEvent.ACTION_UP -> {
-                stopHold()
-                val stroke = current ?: return true
-                stroke.add(localX(event, event.x), localY(event, event.y), event.eventTime)
-                current = null
-                strokes.add(stroke)
-                listener?.onStrokeFinished(this, stroke)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_POINTER_UP -> {
+                // Only the pen lifting ends the stroke; a palm lifting changes nothing.
+                val index = event.actionIndex
+                if (event.getPointerId(index) != penPointerId || !isPen(event, index)) return true
+                current?.add(localX(event, event.getX(index)), localY(event, event.getY(index)), event.eventTime)
+                finishStroke()
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                stopHold()
-                current = null
+                // A palm's touches being cancelled doesn't concern the pen.
+                if (!isPen(event, 0)) return true
+                // The system cancelled the pen's touch (for example when the session ends).
+                // Keep what was written rather than losing it.
+                finishStroke()
             }
+
+            else -> return true
         }
-        invalidate()
+        // With fast ink, skip redrawing on every pen movement; the Boox layer shows the line.
+        if (liveDraw || event.actionMasked != MotionEvent.ACTION_MOVE) invalidate()
         return true
+    }
+
+    private fun finishStroke() {
+        stopHold()
+        penPointerId = -1
+        val stroke = current ?: return
+        current = null
+        if (stroke.points.isEmpty()) return
+        strokes.add(stroke)
+        listener?.onStrokeFinished(this, stroke)
     }
 
     override fun onDraw(canvas: Canvas) {
         for (stroke in strokes) canvas.drawPath(stroke.path, paint)
-        current?.let { canvas.drawPath(it.path, paint) }
+        if (liveDraw) current?.let { canvas.drawPath(it.path, paint) }
         holdCue?.let { canvas.drawCircle(it.x, it.y, 7f * resources.displayMetrics.density, holdPaint) }
 
         val text = diagText
@@ -200,18 +250,18 @@ class InkView(context: Context) : View(context) {
         else -> "unknown ($type)"
     }
 
-    private fun recordDiagnostics(event: MotionEvent) {
-        if (event.actionMasked != MotionEvent.ACTION_DOWN) return
+    private fun recordDiagnostics(event: MotionEvent, index: Int) {
         val loc = IntArray(2).also { getLocationOnScreen(it) }
         val dm = resources.displayMetrics
-        diagX = event.rawX - loc[0]
-        diagY = event.rawY - loc[1]
+        diagX = event.getRawX(index) - loc[0]
+        diagY = event.getRawY(index) - loc[1]
         diagText = buildString {
-            appendLine("event x,y   ${event.x.toInt()}, ${event.y.toInt()}")
-            appendLine("raw x,y     ${event.rawX.toInt()}, ${event.rawY.toInt()}")
+            appendLine("event x,y   ${event.getX(index).toInt()}, ${event.getY(index).toInt()}")
+            appendLine("raw x,y     ${event.getRawX(index).toInt()}, ${event.getRawY(index).toInt()}")
             appendLine("view at     ${loc[0]}, ${loc[1]}  size ${width} x ${height}")
             appendLine("screen      ${dm.widthPixels} x ${dm.heightPixels}  density ${dm.density}")
-            append("tool        ${toolName(event.getToolType(0))}")
+            appendLine("tool        ${toolName(event.getToolType(index))}")
+            append("palm/finger touches ignored: $ignoredTouches")
         }
         Log.d("Penscribe", diagText!!.replace("\n", " | "))
     }
