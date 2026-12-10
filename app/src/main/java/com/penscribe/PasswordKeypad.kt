@@ -87,7 +87,7 @@ class PasswordKeypad(
 
     private fun buildSymbols() {
         row("1234567890".map { text(it.toString()) })
-        row("@#$_&-+()/".map { text(it.toString()) })
+        row("@#\$_&-+()/".map { text(it.toString()) })
         row(
             listOf(Key("=\\<", 1.5f) { page = Page.MORE_SYMBOLS; build() }) +
                 "*\"':;!?".map { text(it.toString()) } + deleteKey()
