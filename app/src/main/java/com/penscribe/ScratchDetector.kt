@@ -19,6 +19,8 @@ object ScratchDetector {
 
     const val MIN_REVERSALS = 3
     const val MIN_WAVES = 5
+    /** How many widths of travel a back-and-forth scratch needs, at least. */
+    const val MIN_SCRATCH_PASSES = 3f
 
     fun isScratch(stroke: InkStroke, density: Float): Boolean =
         reversals(stroke, density) >= MIN_REVERSALS
@@ -37,6 +39,10 @@ object ScratchDetector {
         if (width < 20f * density) return 0
         // A back-and-forth scratch is wide and fairly flat. Tall zig-zags are more likely letters.
         if (height > width * 1.5f) return 0
+        // A real scratch goes back and forth over the same ground, so the pen travels several
+        // times the stroke's width. Curly handwriting (a cursive "ee", "ll") moves along
+        // instead, travelling only about twice its width.
+        if (stroke.length < width * MIN_SCRATCH_PASSES) return 0
         // Each swing must cover a good share of the width, so the small back-and-forth
         // inside letters like "e" or "s" doesn't count.
         return countTurns(stroke.points.map { it.x }, max(6f * density, width * 0.2f))

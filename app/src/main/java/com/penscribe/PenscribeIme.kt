@@ -54,6 +54,12 @@ class PenscribeIme : InputMethodService(), InkView.Listener, PasswordKeypad.List
         const val SPACE_MARK_HOLD_MS = 300L
         /** Idle time after the last word before the pen goes back to tapping and scrolling. */
         const val END_SESSION_DELAY_MS = 1500L
+        /**
+         * A first stroke this small and quick is the pen tapping a field, not writing. Android
+         * can mistake a slightly wobbly tap for the start of writing.
+         */
+        const val TAP_MAX_SIZE_DP = 6f
+        const val TAP_MAX_MS = 250L
         /** Widest the floating pad gets, in dp. */
         const val PAD_MAX_WIDTH_DP = 560
     }
@@ -73,6 +79,9 @@ class PenscribeIme : InputMethodService(), InkView.Listener, PasswordKeypad.List
     /** Which keyboard view is showing. */
     private enum class Mode { BAR, PAD, PASSWORD, PIN }
     private var mode = Mode.BAR
+
+    /** Pen strokes finished in the current direct-writing session. */
+    private var sessionStrokes = 0
 
     /** Strokes already sent for recognition, so they're not sent twice. */
     private val inFlight = HashSet<InkStroke>()
@@ -254,7 +263,7 @@ class PenscribeIme : InputMethodService(), InkView.Listener, PasswordKeypad.List
         super.onComputeInsets(outInsets)
         val padView = pad
         val decor = window.window?.decorView
-        if (mode != Mode.PAD || padView == null || decor == null || !isInputViewShown) return
+        if (mode != Mode.PAD || padView == null || decor == null || !padView.isShown) return
 
         // The app keeps its full size: the pad floats over it rather than pushing it up.
         outInsets.contentTopInsets = decor.height
@@ -377,7 +386,9 @@ class PenscribeIme : InputMethodService(), InkView.Listener, PasswordKeypad.List
         view.showDiagnostics = Prefs.diagnostics(this)
         view.holdCueMs = SPACE_MARK_HOLD_MS
         Prefs.markPenWorked(this)
-        view.clear()
+        sessionStrokes = 0
+        // Ink left from a previous session is typed rather than wiped.
+        recognizePending(view)
         return true // accept the session; Android now routes pen events to our ink window
     }
 
@@ -444,6 +455,20 @@ class PenscribeIme : InputMethodService(), InkView.Listener, PasswordKeypad.List
 
         val onPad = view === padInk
         val pendingOthers = view.snapshot().any { it !== stroke && it !in inFlight }
+
+        if (view === directInk) {
+            sessionStrokes++
+            // A tiny, quick first stroke was the pen tapping the field, which Android took as
+            // the start of writing. End the session (otherwise pen strokes anywhere on screen
+            // keep going to the keyboard) and open the keyboard view as a tap would.
+            if (sessionStrokes == 1 && !pendingOthers && isTap(stroke)) {
+                view.remove(listOf(stroke))
+                finishStylusHandwriting()
+                requestShowSelf(0)
+                return
+            }
+        }
+
         when {
             // A ⊔ with a hold at the bottom-right corner; without the hold it's a "u".
             ScratchDetector.isSpaceMark(stroke, density) &&
@@ -463,6 +488,12 @@ class PenscribeIme : InputMethodService(), InkView.Listener, PasswordKeypad.List
                 handleJoinOrSplit(view, stroke, textLineUnder(stroke)!!)
             else -> scheduleRecognize(view)
         }
+    }
+
+    private fun isTap(stroke: InkStroke): Boolean {
+        val maxSize = TAP_MAX_SIZE_DP * resources.displayMetrics.density
+        return stroke.bounds.width() <= maxSize && stroke.bounds.height() <= maxSize &&
+            stroke.durationMs <= TAP_MAX_MS
     }
 
     private fun showGestureDiagnostics(stroke: InkStroke, density: Float) {
@@ -540,6 +571,7 @@ class PenscribeIme : InputMethodService(), InkView.Listener, PasswordKeypad.List
         when {
             crossedOut.isNotEmpty() -> {
                 // Scratching over ink that hasn't become text yet: just rub that ink out.
+                if (Prefs.diagnostics(this)) toast("Scratch rubbed out ${crossedOut.size} unfinished stroke(s)")
                 view.remove(crossedOut + scratch)
                 if (others.size > crossedOut.size) scheduleRecognize(view)
             }
