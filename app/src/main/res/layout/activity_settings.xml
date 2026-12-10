@@ -43,7 +43,7 @@
         <Button android:id="@+id/btn_pick" style="@style/ActionButton" android:text="Choose keyboard" />
 
         <TextView style="@style/StepTitle" android:text="3 · Handwriting language" />
-        <TextView style="@style/Body" android:text="A language tag, for example en-US, en-GB or ms. The model (about 20 MB) downloads once." />
+        <TextView style="@style/Body" android:text="A language tag, for example en-US, en-GB or ms. The model downloads once." />
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"

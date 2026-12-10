@@ -1,92 +1,160 @@
 # Penscribe
 
-A Scribble-style handwriting keyboard for Android 14+ pen tablets. Write with the pen in
-any text field and, when you pause, your handwriting turns into typed text. Scribble back
-and forth over a word to delete it.
+By saun_dere
 
-Prototype 0.1, built for a Boox Note Air6 C (Android 16).
+A Scribble-style handwriting keyboard for Android pen tablets. Write with your pen in any
+text field and, when you pause, your handwriting turns into typed text. Edit with pen
+gestures: scratch out words, add or remove spaces, and join or split words.
 
-## How it works
+Handwriting recognition runs on the device. Penscribe never sends what you write anywhere.
 
-1. Android 14 added **stylus handwriting**. When the active keyboard declares
-   `supportsStylusHandwriting`, Android notices the pen starting to write on a text field
-   and hands the pen strokes to the keyboard instead of the app.
-2. `PenscribeIme` accepts the session and puts a transparent `InkView` in the ink window
-   that the system provides, so the strokes appear where you write.
-3. 650 ms after the pen lifts, the strokes go to **ML Kit Digital Ink Recognition**, which
-   runs on the device. The best match is typed at the cursor, with a space added if needed.
-4. A wide back-and-forth stroke counts as a **scratch-out** (`ScratchDetector`). Over ink
-   that hasn't been recognised yet, it rubs that ink out. Over text already in the field,
-   it sends Android's `DeleteGesture` to delete the words underneath.
-5. A wavy up-and-down stroke on its own also deletes the words under it. If there are no
-   words there, it's read as writing ("mmm", "www").
-6. A vertical line through a line of text adds a space there, or removes the space if it's
-   drawn between two words (`JoinOrSplitGesture`). Penscribe asks the field where its lines
-   of text are, so a line drawn anywhere else is read as an "l", "I" or "1".
-7. A "⊔" space mark types a space: down, flat across, **hold at the bottom-right corner**
-   until an orange dot appears (300 ms), then up. Without the hold it's read as a "u".
-   Inside text, the space goes where you drew the mark; in an empty field or past the end
-   of the text, at the cursor. Drawn straight after a
-   word that's still being recognised, the space goes after that word.
-8. Spacing follows typing conventions (`Spacing.kt`): "Hello, world.", "(word)",
-   "well-known", "don't", "she said \"hi\"".
-9. 1.5 s after the last word, the session ends and the pen goes back to tapping and scrolling.
+## Features
 
-| File | What it does |
+| Gesture | What it does |
 |---|---|
-| `PenscribeIme.kt` | The keyboard service: session handling, timing, committing text, scratch-out |
-| `InkView.kt` | Draws the ink and records strokes |
-| `InkRecognizer.kt` | ML Kit wrapper: model download and recognition |
-| `ScratchDetector.kt` | Spots gesture strokes: scratch-outs (back-and-forth or wavy), vertical join/split lines and the ⊔ space mark |
-| `Spacing.kt` | Decides when a recognised word needs a space before it |
-| `SettingsActivity.kt` | Setup checklist, language choice and a box to try writing in |
+| **Write** in any text field | Becomes typed text when you pause, with spacing and punctuation handled for you: "Hello, world.", "(word)", "well-known", "don't" |
+| **Scratch** back and forth over words | Deletes them |
+| **Wavy line** up and down over words | Deletes them. In empty space it's read as writing ("mmm") |
+| **Vertical line** between two words | Joins them (removes the space) |
+| **Vertical line** inside a word | Splits it (adds a space) |
+| **⊔ space mark**: down, across, **hold** at the bottom-right corner until an orange dot appears, then up | Types a space where you drew it, or at the cursor in an empty field. Without the hold it's read as a "u" |
 
-## Build and install
+## Requirements
 
-1. Open this folder in Android Studio (Narwhal or newer) and let Gradle sync. Accept any
-   suggested Android Gradle Plugin update.
-2. On the Boox, turn on **Developer options → USB debugging** and connect it by USB.
-3. Click **Run**. The Penscribe setup screen opens.
+- **Android 14 or newer.** Pen writing in text fields was added in Android 14.
+- **A pen the system reports as a stylus.** Most active pens are (Wacom EMR, USI, S Pen).
+- **Internet, once,** to download the handwriting model for your language.
 
-## Set up on the tablet
+Developed and tested on a Boox Note Air6 C. Other Android 14+ pen tablets should work but
+haven't been tested yet. Reports welcome.
 
-1. **Open keyboard settings** and turn on *Penscribe handwriting*.
+## Install
+
+Download the APK from [Releases](../../releases) and open it on your tablet. Android will
+ask you to allow installs from that source the first time.
+
+Or build it yourself: open this folder in a recent Android Studio, let Gradle sync, connect
+your tablet with USB debugging on, and click **Run**.
+
+## Set up
+
+Open Penscribe. The setup screen walks you through it:
+
+1. **Open keyboard settings** and turn on *Penscribe handwriting*. Android warns that any
+   keyboard can read what you type; Penscribe only reads your pen strokes.
 2. **Choose keyboard** and pick Penscribe.
-3. Leave the language as `en-US` or change it (e.g. `en-GB`, `ms`) and tap **Save**.
-   The model downloads once, about 20 MB, then everything works offline.
-4. Write in the *Try it* box.
+3. Set your handwriting language as a language tag (`en-US`, `en-GB`, `de`, `fr`, …) and tap
+   **Save**. The model downloads once; after that everything works offline.
+4. Write in the **Try it** box.
 
-The setup screen shows three checks. If the first two are ticked but
-**"Pen writing in text fields is on"** isn't, turn on Android's handwriting setting
-from a computer:
+Penscribe is a pen-only keyboard. When you tap a field with your finger, a small bar offers
+space, delete and enter, plus **⌨** to switch back to your usual keyboard for typing.
+
+## Troubleshooting
+
+**No ink appears when writing in a text field.**
+Check that Penscribe is the active keyboard (setup screen, step 2). If it is, Android's
+pen-writing setting may be off. With the tablet connected to a computer, run:
 
 ```
 adb shell settings put secure stylus_handwriting_enabled 1
 ```
 
-## Boox-specific notes
+**Writing scrolls the page instead of drawing ink.**
+Your pen is being reported as a finger, so Android doesn't start pen writing.
 
-- **Refresh mode.** In the Boox *App Optimisation* (or refresh) settings for Penscribe,
-  choose the fastest mode (*Speed* / *X mode*) so the ink keeps up with the pen.
-- **Pen type.** This relies on the Boox pen being reported as a stylus, which it normally is.
-  If writing in fields behaves like finger touches (scrolling instead of ink), that's the cause.
-- **Boox features using the pen.** If Boox's own pen shortcuts or a floating toolbar take over
-  the pen in some apps, turn them off for those apps.
+**Ink appears to one side of the pen, or a gesture doesn't trigger.**
+Turn on **Show pen diagnostics** at the bottom of the setup screen. While writing, an orange
+crosshair marks where Android reports the pen, with the coordinates, and each gesture-shaped
+stroke pops up what Penscribe measured (direction changes, corner hold time). Please include
+these in bug reports.
 
-## Limitations of this prototype
+**Nothing happens in a particular app.**
+Apps that draw their own text fields (some Flutter apps, games, some web editors) don't
+support pen writing or editing gestures. That has to be fixed in the app.
 
-- **Typing.** The keyboard bar has only space, delete, enter and a ⌨ button to go back to your
-  usual keyboard. Penscribe is for the pen.
-- **Insertion point.** Text goes in at the cursor, not exactly where you wrote.
-- **Unsupported apps.** Apps that draw their own text fields (some Flutter apps, games, some
-  web editors) don't support pen writing or scratch-out. That has to be fixed in those apps.
-- **Gestures.** Scratch-out and join/split only. Circle to select and new lines are next:
-  Android has `SelectGesture` and `InsertGesture` for them.
-- **"mmm" over text.** Writing "mmm" or "www" directly on top of existing words deletes them.
-- **Recognition.** Penscribe always takes ML Kit's top guess and never offers alternatives.
+### Boox tablets
 
-## Ideas to tune
+- **Refresh mode.** In the Boox app optimisation settings for Penscribe, choose the fastest
+  refresh mode so the ink keeps up with the pen.
+- **Boox pen features.** If Boox's own pen shortcuts or floating toolbar take over the pen in
+  some apps, turn them off for those apps.
 
-- `RECOGNIZE_DELAY_MS` in `PenscribeIme.kt`: lower for faster text, higher if long words get cut in two.
-- `SPACE_MARK_HOLD_MS` in `PenscribeIme.kt`: how long to hold at the ⊔ corner (300 ms).
-- `MIN_REVERSALS` and `minSwing` in `ScratchDetector.kt`: if words like "mm" get deleted, raise them.
+## Privacy
+
+- Your handwriting is recognised on the device by Google's
+  [ML Kit Digital Ink Recognition](https://developers.google.com/ml-kit/vision/digital-ink-recognition).
+  Your strokes and the recognised text are processed on the device and are not sent to Google.
+- Penscribe itself has no servers, analytics or accounts, and never sends what you write anywhere.
+- ML Kit does contact Google: it downloads the language model, checks for model updates, and
+  sends Google performance and usage metrics about the recognition library. This is why the
+  app has internet permission. See Google's
+  [ML Kit Terms & Privacy](https://developers.google.com/ml-kit/terms) for details.
+
+## Known limitations
+
+- **Text goes in at the cursor,** not exactly where you wrote.
+- **Writing on top of existing words can edit them.** "mmm" or "www" written over words
+  deletes them, and "l", "I" or "1" written through a word splits it. Write in clear space.
+- **Top guess only.** Penscribe always takes the recogniser's best match and doesn't offer
+  alternatives yet.
+- **Not yet supported:** circle to select, and a gesture for starting a new line.
+
+## How it works
+
+1. Android 14 added **stylus handwriting**. When the active keyboard declares
+   `supportsStylusHandwriting`, Android notices the pen starting to write on a text field and
+   hands the pen strokes to the keyboard instead of the app.
+2. `PenscribeIme` accepts the session and puts a transparent `InkView` in the ink window
+   the system provides. Some themes make that window "floating" (shrunk and centred), so
+   Penscribe forces it back to full screen and maps pen events through screen coordinates.
+3. 650 ms after the pen lifts, the strokes go to ML Kit. The best match is typed at the
+   cursor, with spacing decided by `Spacing`.
+4. Before that, each stroke is checked for gestures (`ScratchDetector`):
+   - A **back-and-forth** stroke rubs out unrecognised ink under it, or sends Android's
+     `DeleteGesture` to delete the words under it.
+   - A **wavy** stroke on its own tries `DeleteGesture` and, if there's no word there, is
+     recognised as writing instead.
+   - A **vertical line** sends `JoinOrSplitGesture`, but only when it lies inside a line of
+     text. Penscribe asks the field for its line positions (`CursorAnchorInfo` visible line
+     bounds), so a line anywhere else stays an "l", "I" or "1".
+   - A **⊔** with a 300 ms hold at its corner sends `InsertGesture` with a space, falling back
+     to the cursor when it's not over text.
+5. 1.5 s after the last stroke, the session ends and the pen goes back to tapping and scrolling.
+
+### Project structure
+
+| File | What it does |
+|---|---|
+| `PenscribeIme.kt` | The keyboard service: handwriting session, timing, recognition, gestures |
+| `InkView.kt` | Draws the ink, records strokes, shows the hold dot and diagnostics |
+| `InkStroke.kt` | One pen stroke: points, timings, bounds |
+| `InkRecognizer.kt` | ML Kit wrapper: model download and recognition |
+| `ScratchDetector.kt` | Recognises gesture strokes from their shape |
+| `Spacing.kt` | Decides when a recognised word needs a space before it |
+| `SettingsActivity.kt` | Setup checklist, language, diagnostics switch and a box to try writing in |
+| `Prefs.kt` | Saved settings |
+
+### Tuning
+
+| Constant | Where | Effect |
+|---|---|---|
+| `RECOGNIZE_DELAY_MS` | `PenscribeIme.kt` | Pause before ink becomes text. Lower is faster; raise it if long words get cut in two |
+| `END_SESSION_DELAY_MS` | `PenscribeIme.kt` | How long after writing the pen goes back to normal touch |
+| `SPACE_MARK_HOLD_MS` | `PenscribeIme.kt` | Hold time at the ⊔ corner |
+| `MIN_REVERSALS` | `ScratchDetector.kt` | Direction changes for a back-and-forth scratch |
+| `MIN_WAVES` | `ScratchDetector.kt` | Direction changes for a wavy scratch |
+
+## AI disclosure
+
+Penscribe was built with some AI assistance. I directed the design and gestures, and built and tested
+it on a real device (Boox Note Air 6c). Please report bugs through Issues.
+
+## Licence
+
+2026 saun_dere
+
+Apache License 2.0. See [LICENSE](LICENSE).
+
+Penscribe uses Google ML Kit, which is provided under Google's own terms and is not covered by
+this licence.

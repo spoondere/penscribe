@@ -1,5 +1,26 @@
+# Gradle and build output
 .gradle/
 build/
-local.properties
+.kotlin/
+*.apk
+*.aab
+app/release/
+app/debug/
+
+# Android Studio / IntelliJ
 .idea/
 *.iml
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Machine-specific and secret: never commit
+local.properties
+*.jks
+*.keystore
+keystore.properties
+signing.properties
+
+# OS clutter
+.DS_Store
+Thumbs.db
