@@ -38,4 +38,40 @@ object Prefs {
         context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
             .edit().putBoolean(KEY_DIAGNOSTICS, on).apply()
     }
+
+    private const val KEY_FLOATING_PAD = "floating_pad"
+    private const val KEY_PASSWORD_MODE = "password_mode"
+    private const val KEY_PAD_X = "pad_x"
+    private const val KEY_PAD_Y = "pad_y"
+
+    private fun prefs(context: Context) = context.getSharedPreferences(FILE, Context.MODE_PRIVATE)
+
+    /** Write in a movable floating pad instead of showing the bottom bar. */
+    fun floatingPad(context: Context): Boolean = prefs(context).getBoolean(KEY_FLOATING_PAD, false)
+
+    fun setFloatingPad(context: Context, on: Boolean) {
+        prefs(context).edit().putBoolean(KEY_FLOATING_PAD, on).apply()
+    }
+
+    /**
+     * In password fields (where Android doesn't allow pen writing): true shows Penscribe's own
+     * typing keypad; false switches to the keyboard used before Penscribe.
+     */
+    fun passwordUsesKeypad(context: Context): Boolean =
+        prefs(context).getString(KEY_PASSWORD_MODE, "keypad") == "keypad"
+
+    fun setPasswordUsesKeypad(context: Context, keypad: Boolean) {
+        prefs(context).edit().putString(KEY_PASSWORD_MODE, if (keypad) "keypad" else "system").apply()
+    }
+
+    /**
+     * Where the floating pad sits, as fractions (0–1) of the space it can move in, so the
+     * position survives rotation. Defaults to centred, a little below the middle.
+     */
+    fun padPosition(context: Context): Pair<Float, Float> =
+        prefs(context).getFloat(KEY_PAD_X, 0.5f) to prefs(context).getFloat(KEY_PAD_Y, 0.6f)
+
+    fun setPadPosition(context: Context, x: Float, y: Float) {
+        prefs(context).edit().putFloat(KEY_PAD_X, x).putFloat(KEY_PAD_Y, y).apply()
+    }
 }

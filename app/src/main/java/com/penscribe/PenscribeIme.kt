@@ -1,27 +1,48 @@
 package com.penscribe
 
+import android.annotation.SuppressLint
+import android.graphics.Color
+import android.graphics.PointF
+import android.graphics.RectF
+import android.graphics.drawable.ColorDrawable
 import android.inputmethodservice.InputMethodService
+import android.inputmethodservice.InputMethodService.Insets
 import android.os.Handler
 import android.os.Looper
+import android.text.InputType
+import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.view.Window
+import android.view.WindowManager
+import android.view.inputmethod.CursorAnchorInfo
 import android.view.inputmethod.DeleteGesture
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.HandwritingGesture
 import android.view.inputmethod.InputConnection
 import android.view.inputmethod.InputMethodManager
+import android.view.inputmethod.InsertGesture
 import android.view.inputmethod.JoinOrSplitGesture
+import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
 
 /**
- * The handwriting keyboard.
+ * The handwriting keyboard. Ink comes from one of two surfaces:
  *
- * Android 14+ starts a "stylus handwriting session" when the pen starts writing on a text
- * field and this is the active keyboard. We then draw the ink in a transparent full-screen
- * window, recognise it once the pen pauses, and type the result into the field.
+ *  - **Direct writing:** Android 14+ starts a "stylus handwriting session" when the pen starts
+ *    writing on a text field. We draw the ink in a transparent full-screen window, recognise
+ *    it once the pen pauses, and type the result into the field. Gestures can act on the
+ *    field's text where they're drawn (delete, join/split, insert a space).
+ *  - **Floating pad** (optional): a movable writing pad shown instead of the bottom bar, for
+ *    fields in awkward places. Text goes in at the cursor.
+ *
+ * Password fields, where Android doesn't allow pen writing, get a plain typing keypad
+ * ([PasswordKeypad]) or, if chosen, a hand-over to the previous keyboard.
  */
-class PenscribeIme : InputMethodService(), InkView.Listener {
+class PenscribeIme : InputMethodService(), InkView.Listener, PasswordKeypad.Listener {
 
     private companion object {
         /** Pause after the pen lifts before the ink is turned into text. */
@@ -33,19 +54,33 @@ class PenscribeIme : InputMethodService(), InkView.Listener {
         const val SPACE_MARK_HOLD_MS = 300L
         /** Idle time after the last word before the pen goes back to tapping and scrolling. */
         const val END_SESSION_DELAY_MS = 1500L
+        /** Widest the floating pad gets, in dp. */
+        const val PAD_MAX_WIDTH_DP = 560
     }
 
     private val main = Handler(Looper.getMainLooper())
     private val recognizer = InkRecognizer()
 
-    private var inkView: InkView? = null
-    private var attachedWindow: android.view.Window? = null
+    /** Ink view in the system's handwriting window (direct writing on fields). */
+    private var directInk: InkView? = null
+    private var attachedWindow: Window? = null
+
+    /** Ink view inside the floating pad, when the pad is in use. */
+    private var padInk: InkView? = null
+    private var pad: View? = null
     private var statusView: TextView? = null
+
+    /** Which keyboard view is showing. */
+    private enum class Mode { BAR, PAD, PASSWORD, PIN }
+    private var mode = Mode.BAR
 
     /** Strokes already sent for recognition, so they're not sent twice. */
     private val inFlight = HashSet<InkStroke>()
 
-    private val recognizeRunnable = Runnable { recognizePending() }
+    /** The surface whose ink is waiting to be recognised. */
+    private var pendingView: InkView? = null
+
+    private val recognizeRunnable = Runnable { pendingView?.let { recognizePending(it) } }
     private val endSessionRunnable = Runnable { finishStylusHandwriting() }
 
     // ---------------------------------------------------------------- lifecycle
@@ -67,59 +102,268 @@ class PenscribeIme : InputMethodService(), InkView.Listener {
 
     override fun onStartInputView(info: EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
+
+        // Pen writing never starts in password fields. Unless the keypad is chosen, hand over
+        // to a keyboard that can type the password.
+        if (info != null && isPasswordField(info) && !Prefs.passwordUsesKeypad(this)) {
+            main.post { switchToSystemKeyboard() }
+            return
+        }
+
         // Picks up a language changed in the settings screen.
         recognizer.prepare(Prefs.language(this))
+
+        // Bar, pad or keypad, depending on the field and the settings.
+        if (wantedMode(info) != mode) setInputView(onCreateInputView())
+        configureImeWindow()
         statusView?.text = statusLine(recognizer.status)
     }
 
-    // ---------------------------------------------------------------- finger keyboard bar
+    override fun onFinishInputView(finishingInput: Boolean) {
+        // Typing the pad's leftover ink into the field before it closes.
+        padInk?.let { if (!it.isEmpty) recognizePending(it) }
+        super.onFinishInputView(finishingInput)
+    }
+
+    // ---------------------------------------------------------------- password fields
+
+    private fun wantedMode(info: EditorInfo?): Mode = when {
+        info != null && isPasswordField(info) ->
+            if ((info.inputType and InputType.TYPE_MASK_CLASS) == InputType.TYPE_CLASS_NUMBER) Mode.PIN
+            else Mode.PASSWORD
+        Prefs.floatingPad(this) -> Mode.PAD
+        else -> Mode.BAR
+    }
+
+    private fun isPasswordField(info: EditorInfo): Boolean {
+        val type = info.inputType
+        val cls = type and InputType.TYPE_MASK_CLASS
+        val variation = type and InputType.TYPE_MASK_VARIATION
+        return when (cls) {
+            InputType.TYPE_CLASS_TEXT -> variation == InputType.TYPE_TEXT_VARIATION_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD ||
+                variation == InputType.TYPE_TEXT_VARIATION_WEB_PASSWORD
+            InputType.TYPE_CLASS_NUMBER -> variation == InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            else -> false
+        }
+    }
+
+    /** Switches to the keyboard used before Penscribe, or else any other enabled keyboard. */
+    private fun switchToSystemKeyboard(): Boolean {
+        if (switchToPreviousInputMethod()) return true
+        val other = getSystemService(InputMethodManager::class.java)
+            .enabledInputMethodList
+            .firstOrNull { it.packageName != packageName }
+        if (other == null) {
+            toast("No other keyboard is enabled for typing passwords")
+            return false
+        }
+        switchInputMethod(other.id)
+        return true
+    }
+
+    // ---------------------------------------------------------------- keyboard views
 
     override fun onCreateInputView(): View {
-        val bar = layoutInflater.inflate(R.layout.keyboard_bar, null)
-        statusView = bar.findViewById<TextView>(R.id.status).also {
-            it.text = statusLine(recognizer.status)
+        mode = wantedMode(currentInputEditorInfo)
+        padInk = null
+        pad = null
+        statusView = null
+
+        if (mode == Mode.PASSWORD || mode == Mode.PIN) {
+            return PasswordKeypad(this, numeric = mode == Mode.PIN, listener = this)
         }
-        bar.findViewById<View>(R.id.key_space).setOnClickListener {
+
+        val floating = mode == Mode.PAD
+        val root = layoutInflater.inflate(
+            if (floating) R.layout.floating_pad else R.layout.keyboard_bar, null
+        )
+        statusView = root.findViewById<TextView>(if (floating) R.id.pad_status else R.id.status)
+            .also { it.text = statusLine(recognizer.status) }
+
+        root.findViewById<View>(R.id.key_space).setOnClickListener {
             currentInputConnection?.commitText(" ", 1)
         }
-        bar.findViewById<View>(R.id.key_delete).setOnClickListener {
+        root.findViewById<View>(R.id.key_delete).setOnClickListener {
             sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
         }
-        bar.findViewById<View>(R.id.key_enter).setOnClickListener {
+        root.findViewById<View>(R.id.key_enter).setOnClickListener {
             if (!sendDefaultEditorAction(true)) sendKeyChar('\n')
         }
-        bar.findViewById<View>(R.id.key_switch).setOnClickListener {
-            // Back to the previous keyboard for typing; otherwise show the picker.
+        root.findViewById<View>(R.id.key_switch).setOnClickListener {
+            // Over to another keyboard for typing; otherwise show the picker.
             if (!switchToPreviousInputMethod()) {
                 getSystemService(InputMethodManager::class.java).showInputMethodPicker()
             }
         }
-        return bar
+
+        if (floating) setUpPad(root as FrameLayout)
+        return root
     }
 
-    private fun statusLine(status: String): String =
-        if (recognizer.isReady) "✎ Write in any text field · $status" else "✎ $status"
+    // PasswordKeypad.Listener
 
-    // ---------------------------------------------------------------- stylus handwriting session
+    override fun onKeyText(text: String) {
+        currentInputConnection?.commitText(text, 1)
+    }
+
+    override fun onKeyDelete() {
+        sendDownUpKeyEvents(KeyEvent.KEYCODE_DEL)
+    }
+
+    override fun onKeyEnter() {
+        if (!sendDefaultEditorAction(true)) sendKeyChar('\n')
+    }
+
+    override fun onKeySwitchKeyboard() {
+        if (!switchToPreviousInputMethod()) {
+            getSystemService(InputMethodManager::class.java).showInputMethodPicker()
+        }
+    }
+
+    private fun statusLine(status: String): String = when {
+        mode == Mode.PAD && recognizer.isReady -> "⠿ Penscribe"
+        mode == Mode.PAD -> "⠿ $status"
+        recognizer.isReady -> "✎ Write in any text field · $status"
+        else -> "✎ $status"
+    }
+
+    /**
+     * The keyboard window normally hugs the bottom of the screen. The floating pad needs it to
+     * cover the whole screen so the pad can be dragged anywhere; [onComputeInsets] then tells
+     * Android it takes up no space and only the pad catches touches.
+     */
+    override fun onConfigureWindow(win: Window, isFullscreen: Boolean, isCandidatesOnly: Boolean) {
+        super.onConfigureWindow(win, isFullscreen, isCandidatesOnly)
+        if (mode == Mode.PAD) win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+    }
+
+    private fun configureImeWindow() {
+        val win = window.window ?: return
+        win.setLayout(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            if (mode == Mode.PAD) ViewGroup.LayoutParams.MATCH_PARENT else ViewGroup.LayoutParams.WRAP_CONTENT,
+        )
+        if (mode == Mode.PAD) {
+            win.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            win.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        }
+    }
+
+    override fun onComputeInsets(outInsets: Insets) {
+        super.onComputeInsets(outInsets)
+        val padView = pad
+        val decor = window.window?.decorView
+        if (mode != Mode.PAD || padView == null || decor == null || !isInputViewShown) return
+
+        // The app keeps its full size: the pad floats over it rather than pushing it up.
+        outInsets.contentTopInsets = decor.height
+        outInsets.visibleTopInsets = decor.height
+        // Only the pad takes touches; taps anywhere else go to the app underneath.
+        val loc = IntArray(2)
+        padView.getLocationInWindow(loc)
+        outInsets.touchableInsets = Insets.TOUCHABLE_INSETS_REGION
+        outInsets.touchableRegion.set(loc[0], loc[1], loc[0] + padView.width, loc[1] + padView.height)
+    }
+
+    // ---------------------------------------------------------------- floating pad
+
+    @SuppressLint("ClickableViewAccessibility")
+    private fun setUpPad(root: FrameLayout) {
+        val density = resources.displayMetrics.density
+        val padView = root.findViewById<View>(R.id.pad)
+        pad = padView
+
+        val ink = InkView(this).also {
+            it.listener = this
+            it.stylusOnly = true // a resting hand shouldn't draw
+            it.holdCueMs = SPACE_MARK_HOLD_MS
+            it.showDiagnostics = Prefs.diagnostics(this)
+            it.background = DotGridDrawable(density)
+        }
+        root.findViewById<FrameLayout>(R.id.pad_ink_area).addView(
+            ink, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT,
+        )
+        padInk = ink
+
+        root.findViewById<View>(R.id.pad_close).setOnClickListener { requestHideSelf(0) }
+
+        // Size and place the pad once the screen size is known, and again on rotation.
+        root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or_, ob ->
+            if (r - l != or_ - ol || b - t != ob - ot) root.post { placePad(root, padView) }
+        }
+
+        // Drag the header to move the pad.
+        var grabX = 0f
+        var grabY = 0f
+        root.findViewById<View>(R.id.pad_header).setOnTouchListener { _, e ->
+            val lp = padView.layoutParams as FrameLayout.LayoutParams
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    grabX = e.rawX - lp.leftMargin
+                    grabY = e.rawY - lp.topMargin
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    moveSnapped(root, padView, (e.rawX - grabX).toInt(), (e.rawY - grabY).toInt())
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> savePadPosition(root, padView)
+            }
+            true
+        }
+    }
+
+    /** Sizes the pad to fit the screen and puts it where it was last left. */
+    private fun placePad(root: FrameLayout, padView: View) {
+        if (root.width == 0) return
+        val density = resources.displayMetrics.density
+        val lp = padView.layoutParams as FrameLayout.LayoutParams
+        lp.width = minOf((PAD_MAX_WIDTH_DP * density).toInt(), root.width - (16 * density).toInt())
+        lp.gravity = Gravity.TOP or Gravity.START
+        padView.layoutParams = lp
+        padView.post {
+            val (fx, fy) = Prefs.padPosition(this)
+            val freeX = (root.width - padView.width).coerceAtLeast(0)
+            val freeY = (root.height - padView.height).coerceAtLeast(0)
+            moveSnapped(root, padView, (fx * freeX).toInt(), (fy * freeY).toInt())
+        }
+    }
+
+    /** Moves the pad, keeping it fully on screen. */
+    private fun moveSnapped(root: FrameLayout, padView: View, x: Int, y: Int) {
+        val lp = padView.layoutParams as FrameLayout.LayoutParams
+        lp.leftMargin = x.coerceIn(0, (root.width - padView.width).coerceAtLeast(0))
+        lp.topMargin = y.coerceIn(0, (root.height - padView.height).coerceAtLeast(0))
+        // A layout pass (not just a redraw) so the touchable area follows the pad.
+        padView.layoutParams = lp
+    }
+
+    private fun savePadPosition(root: FrameLayout, padView: View) {
+        val lp = padView.layoutParams as FrameLayout.LayoutParams
+        val freeX = (root.width - padView.width).coerceAtLeast(1)
+        val freeY = (root.height - padView.height).coerceAtLeast(1)
+        Prefs.setPadPosition(this, lp.leftMargin.toFloat() / freeX, lp.topMargin.toFloat() / freeY)
+    }
+
+    // ---------------------------------------------------------------- direct writing session
 
     override fun onStartStylusHandwriting(): Boolean {
         val window = stylusHandwritingWindow ?: return false
         recognizer.prepare(Prefs.language(this))
 
-        val view = inkView ?: InkView(this).also {
+        val view = directInk ?: InkView(this).also {
             it.listener = this
-            inkView = it
+            directInk = it
         }
         // The system keeps the ink window between sessions but may recreate it
         // (e.g. after rotation), so reattach the view whenever the window changes.
         if (window !== attachedWindow) {
             // No title bar: must be requested before the first content is added.
             try {
-                window.requestFeature(android.view.Window.FEATURE_NO_TITLE)
+                window.requestFeature(Window.FEATURE_NO_TITLE)
             } catch (_: RuntimeException) {
                 // Content already installed on this window; nothing to do.
             }
-            (view.parent as? android.view.ViewGroup)?.removeView(view)
+            (view.parent as? ViewGroup)?.removeView(view)
             window.setContentView(view)
             // Ink must line up with the pen exactly, so the ink view has to start at the
             // screen's top-left corner. Don't let system bars or cutouts push it inwards.
@@ -143,25 +387,21 @@ class PenscribeIme : InputMethodService(), InkView.Listener {
      * still arrive in full-screen terms, so the ink lands to one side of the pen.
      * Force the window back to covering the whole screen from the top-left corner.
      */
-    private fun makeFullScreen(window: android.view.Window) {
+    private fun makeFullScreen(window: Window) {
         val lp = window.attributes
-        val needsUpdate = lp.width != android.view.ViewGroup.LayoutParams.MATCH_PARENT ||
-            lp.height != android.view.ViewGroup.LayoutParams.MATCH_PARENT ||
-            lp.gravity != (android.view.Gravity.TOP or android.view.Gravity.START) ||
+        val needsUpdate = lp.width != ViewGroup.LayoutParams.MATCH_PARENT ||
+            lp.height != ViewGroup.LayoutParams.MATCH_PARENT ||
+            lp.gravity != (Gravity.TOP or Gravity.START) ||
             lp.x != 0 || lp.y != 0 || lp.dimAmount != 0f
         if (!needsUpdate) return
 
-        window.setLayout(
-            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
-        )
+        window.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
         window.addFlags(
-            android.view.WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                android.view.WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
         )
-        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
         window.attributes = window.attributes.apply {
-            gravity = android.view.Gravity.TOP or android.view.Gravity.START
+            gravity = Gravity.TOP or Gravity.START
             x = 0
             y = 0
             dimAmount = 0f
@@ -171,7 +411,7 @@ class PenscribeIme : InputMethodService(), InkView.Listener {
         val decor = window.decorView
         if (decor.isAttachedToWindow) {
             try {
-                window.context.getSystemService(android.view.WindowManager::class.java)
+                window.context.getSystemService(WindowManager::class.java)
                     .updateViewLayout(decor, window.attributes)
             } catch (e: IllegalArgumentException) {
                 android.util.Log.w("Penscribe", "Couldn't resize ink window", e)
@@ -181,36 +421,28 @@ class PenscribeIme : InputMethodService(), InkView.Listener {
 
     override fun onFinishStylusHandwriting() {
         main.removeCallbacks(endSessionRunnable)
-        main.removeCallbacks(recognizeRunnable)
         // Don't lose a word written just before the session ended.
-        recognizePending()
+        directInk?.let {
+            if (pendingView === it) main.removeCallbacks(recognizeRunnable)
+            recognizePending(it)
+        }
     }
 
-    override fun onStrokeStarted() {
+    // ---------------------------------------------------------------- strokes
+
+    override fun onStrokeStarted(view: InkView) {
         main.removeCallbacks(recognizeRunnable)
         main.removeCallbacks(endSessionRunnable)
+        // Ink left waiting on the other surface: type it now rather than lose it.
+        val other = pendingView
+        if (other != null && other !== view) recognizePending(other)
     }
 
-    override fun onStrokeFinished(stroke: InkStroke) {
-        val view = inkView ?: return
+    override fun onStrokeFinished(view: InkView, stroke: InkStroke) {
         val density = resources.displayMetrics.density
-        if (Prefs.diagnostics(this)) {
-            val turns = ScratchDetector.reversals(stroke, density)
-            val waves = ScratchDetector.waves(stroke, density)
-            if (ScratchDetector.isSpaceMark(stroke, density)) {
-                val hold = ScratchDetector.cornerHoldMs(stroke, density)
-                toast(
-                    "⊔ shape, corner hold $hold ms: " +
-                        (if (hold >= SPACE_MARK_HOLD_MS) "space" else "too short, read as writing") +
-                        "\nNeeds $SPACE_MARK_HOLD_MS ms"
-                )
-            } else if (turns > 0 || waves > 0) {
-                toast(
-                    "Left-right turns: $turns (scratch needs ${ScratchDetector.MIN_REVERSALS})\n" +
-                        "Up-down turns: $waves (wavy scratch needs ${ScratchDetector.MIN_WAVES})"
-                )
-            }
-        }
+        if (Prefs.diagnostics(this)) showGestureDiagnostics(stroke, density)
+
+        val onPad = view === padInk
         val pendingOthers = view.snapshot().any { it !== stroke && it !in inFlight }
         when {
             // A ⊔ with a hold at the bottom-right corner; without the hold it's a "u".
@@ -218,6 +450,9 @@ class PenscribeIme : InputMethodService(), InkView.Listener {
                 ScratchDetector.cornerHoldMs(stroke, density) >= SPACE_MARK_HOLD_MS ->
                 handleSpaceMark(view, stroke)
             ScratchDetector.isScratch(stroke, density) -> handleScratch(view, stroke)
+            // On the pad there's no field text under the pen, so the gestures below would
+            // only ever be writing there.
+            onPad -> scheduleRecognize(view)
             // A wavy line could be "mmm" or "www", so only try it as a scratch when it's
             // a stroke on its own. If there's no word under it, it's read as writing.
             !pendingOthers && ScratchDetector.isWavy(stroke, density) -> handleWavy(view, stroke)
@@ -226,21 +461,45 @@ class PenscribeIme : InputMethodService(), InkView.Listener {
             !pendingOthers && ScratchDetector.isVerticalLine(stroke, density) &&
                 textLineUnder(stroke) != null ->
                 handleJoinOrSplit(view, stroke, textLineUnder(stroke)!!)
-            else -> main.postDelayed(recognizeRunnable, RECOGNIZE_DELAY_MS)
+            else -> scheduleRecognize(view)
+        }
+    }
+
+    private fun showGestureDiagnostics(stroke: InkStroke, density: Float) {
+        val turns = ScratchDetector.reversals(stroke, density)
+        val waves = ScratchDetector.waves(stroke, density)
+        if (ScratchDetector.isSpaceMark(stroke, density)) {
+            val hold = ScratchDetector.cornerHoldMs(stroke, density)
+            toast(
+                "⊔ shape, corner hold $hold ms: " +
+                    (if (hold >= SPACE_MARK_HOLD_MS) "space" else "too short, read as writing") +
+                    "\nNeeds $SPACE_MARK_HOLD_MS ms"
+            )
+        } else if (turns > 0 || waves > 0) {
+            toast(
+                "Left-right turns: $turns (scratch needs ${ScratchDetector.MIN_REVERSALS})\n" +
+                    "Up-down turns: $waves (wavy scratch needs ${ScratchDetector.MIN_WAVES})"
+            )
         }
     }
 
     // ---------------------------------------------------------------- recognition
 
-    private fun recognizePending() {
-        val view = inkView ?: return
+    private fun scheduleRecognize(view: InkView) {
+        pendingView = view
+        main.removeCallbacks(recognizeRunnable)
+        main.postDelayed(recognizeRunnable, RECOGNIZE_DELAY_MS)
+    }
+
+    private fun recognizePending(view: InkView) {
+        if (pendingView === view) pendingView = null
         val batch = view.snapshot().filter { it !in inFlight }
         if (batch.isEmpty()) return
 
         if (!recognizer.isReady) {
             view.remove(batch)
             flushPendingSpaces()
-            Toast.makeText(this, recognizer.status, Toast.LENGTH_SHORT).show()
+            toast(recognizer.status)
             return
         }
 
@@ -253,9 +512,7 @@ class PenscribeIme : InputMethodService(), InkView.Listener {
             view.remove(batch)
             if (!text.isNullOrBlank()) commitRecognized(text)
             flushPendingSpaces()
-            if (view.isEmpty && inFlight.isEmpty()) {
-                main.postDelayed(endSessionRunnable, END_SESSION_DELAY_MS)
-            }
+            scheduleEndIfIdle(view)
         }
     }
 
@@ -267,31 +524,57 @@ class PenscribeIme : InputMethodService(), InkView.Listener {
         ic.commitText(spaced, 1)
     }
 
+    /** Ends a direct-writing session once its ink is all typed. The pad has no session. */
+    private fun scheduleEndIfIdle(view: InkView) {
+        if (view === directInk && view.isEmpty && inFlight.isEmpty()) {
+            main.postDelayed(endSessionRunnable, END_SESSION_DELAY_MS)
+        }
+    }
+
     // ---------------------------------------------------------------- scratch out
 
     private fun handleScratch(view: InkView, scratch: InkStroke) {
         val others = view.snapshot().filter { it !== scratch && it !in inFlight }
-        val crossedOut = others.filter { android.graphics.RectF.intersects(it.bounds, scratch.bounds) }
+        val crossedOut = others.filter { RectF.intersects(it.bounds, scratch.bounds) }
 
-        if (crossedOut.isNotEmpty()) {
-            // Scratching over ink that hasn't become text yet: just rub that ink out.
-            view.remove(crossedOut + scratch)
-            if (others.size > crossedOut.size) main.postDelayed(recognizeRunnable, RECOGNIZE_DELAY_MS)
-        } else {
-            // Scratching over text already in the field: delete the words underneath.
-            view.remove(listOf(scratch))
-            deleteTextUnder(scratch) { result ->
-                toast(
-                    when {
-                        result == InputConnection.HANDWRITING_GESTURE_RESULT_UNSUPPORTED ->
-                            "This app doesn't support scratch-out"
-                        Prefs.diagnostics(this) -> "Scratch-out found no word (result $result)"
-                        else -> "Scratch through the middle of the words to delete them"
-                    }
-                )
+        when {
+            crossedOut.isNotEmpty() -> {
+                // Scratching over ink that hasn't become text yet: just rub that ink out.
+                view.remove(crossedOut + scratch)
+                if (others.size > crossedOut.size) scheduleRecognize(view)
+            }
+            view === padInk -> {
+                // Scratching on an empty pad deletes the last word typed.
+                view.remove(listOf(scratch))
+                deletePreviousWord()
+            }
+            else -> {
+                // Scratching over text already in the field: delete the words underneath.
+                view.remove(listOf(scratch))
+                deleteTextUnder(scratch) { result ->
+                    toast(
+                        when {
+                            result == InputConnection.HANDWRITING_GESTURE_RESULT_UNSUPPORTED ->
+                                "This app doesn't support scratch-out"
+                            Prefs.diagnostics(this) -> "Scratch-out found no word (result $result)"
+                            else -> "Scratch through the middle of the words to delete them"
+                        }
+                    )
+                }
             }
         }
         scheduleEndIfIdle(view)
+    }
+
+    /** Deletes the word before the cursor, and any spaces between it and the cursor. */
+    private fun deletePreviousWord() {
+        val ic = currentInputConnection ?: return
+        val before = ic.getTextBeforeCursor(64, 0) ?: return
+        var i = before.length
+        while (i > 0 && before[i - 1].isWhitespace()) i--
+        while (i > 0 && !before[i - 1].isWhitespace()) i--
+        val count = before.length - i
+        if (count > 0) ic.deleteSurroundingText(count, 0)
     }
 
     /**
@@ -304,135 +587,7 @@ class PenscribeIme : InputMethodService(), InkView.Listener {
             scheduleEndIfIdle(view)
         }) {
             // Nothing to delete there, so it was writing after all.
-            main.postDelayed(recognizeRunnable, RECOGNIZE_DELAY_MS)
-        }
-    }
-
-    // ---------------------------------------------------------------- space mark
-
-    /** Spaces drawn while earlier ink was still being recognised; typed once it's done. */
-    private var pendingSpaces = 0
-
-    private fun handleSpaceMark(view: InkView, mark: InkStroke) {
-        view.remove(listOf(mark))
-        val waiting = view.snapshot().any { it !in inFlight }
-        when {
-            waiting -> {
-                // Ink written before the mark: turn it into text first, then add the space.
-                pendingSpaces++
-                main.removeCallbacks(recognizeRunnable)
-                recognizePending()
-            }
-            inFlight.isNotEmpty() -> pendingSpaces++
-            else -> {
-                insertSpaceAt(mark)
-                scheduleEndIfIdle(view)
-            }
-        }
-    }
-
-    private fun flushPendingSpaces() {
-        if (pendingSpaces == 0) return
-        currentInputConnection?.commitText(" ".repeat(pendingSpaces), 1)
-        pendingSpaces = 0
-    }
-
-    /**
-     * Inserts a space where the mark was drawn if that's inside the text, otherwise at the
-     * cursor (an empty field, or past the end of the text).
-     */
-    private fun insertSpaceAt(mark: InkStroke) {
-        val ic = currentInputConnection ?: return
-        val supported = currentInputEditorInfo?.supportedHandwritingGestures.orEmpty()
-        if (android.view.inputmethod.InsertGesture::class.java !in supported) {
-            ic.commitText(" ", 1)
-            return
-        }
-        val box = mark.screenBounds()
-        // Aim at the middle of the text line the mark sits on, if we know where it is.
-        val line = textLines.firstOrNull { box.centerY() > it.top && box.centerY() < it.bottom }
-        val point = android.graphics.PointF(box.centerX(), line?.centerY() ?: box.centerY())
-        val gesture = android.view.inputmethod.InsertGesture.Builder()
-            .setInsertionPoint(point)
-            .setTextToInsert(" ")
-            .setFallbackText(" ") // not over any text: type the space at the cursor instead
-            .build()
-        ic.performHandwritingGesture(gesture, mainExecutor) { result ->
-            android.util.Log.d("Penscribe", "InsertGesture $point -> result $result")
-            if (result != InputConnection.HANDWRITING_GESTURE_RESULT_SUCCESS &&
-                result != InputConnection.HANDWRITING_GESTURE_RESULT_FALLBACK
-            ) {
-                ic.commitText(" ", 1)
-            }
-        }
-    }
-
-    // ---------------------------------------------------------------- join / split
-
-    /** Screen rectangles of the field's visible lines of text, from the app. */
-    private var textLines: List<android.graphics.RectF> = emptyList()
-
-    /** Ask the field to keep us told where its lines of text are on screen. */
-    private fun requestLineBounds() {
-        textLines = emptyList()
-        currentInputConnection?.requestCursorUpdates(
-            InputConnection.CURSOR_UPDATE_IMMEDIATE or InputConnection.CURSOR_UPDATE_MONITOR,
-            InputConnection.CURSOR_UPDATE_FILTER_VISIBLE_LINE_BOUNDS,
-        )
-    }
-
-    override fun onUpdateCursorAnchorInfo(info: android.view.inputmethod.CursorAnchorInfo) {
-        // Line bounds are in the field's own coordinates; the matrix converts them to screen.
-        textLines = info.visibleLineBounds.map { line ->
-            android.graphics.RectF(line).also { info.matrix.mapRect(it) }
-        }
-    }
-
-    /**
-     * The text line a vertical stroke crosses, if the stroke is clearly inside it
-     * (not just before its first character or after its last).
-     */
-    private fun textLineUnder(stroke: InkStroke): android.graphics.RectF? {
-        val box = stroke.screenBounds()
-        val x = box.centerX()
-        val margin = 4f * resources.displayMetrics.density
-        val y = box.centerY()
-        return textLines.firstOrNull { line ->
-            // The stroke's middle must be on this line, so a tall "l" written on the
-            // next line down doesn't count just because its top clips this one.
-            x > line.left + margin && x < line.right - margin &&
-                y > line.top - line.height() * 0.5f && y < line.bottom + line.height() * 0.5f
-        }
-    }
-
-    private fun handleJoinOrSplit(view: InkView, stroke: InkStroke, line: android.graphics.RectF) {
-        val ic = currentInputConnection
-        val supported = currentInputEditorInfo?.supportedHandwritingGestures.orEmpty()
-        if (ic == null || JoinOrSplitGesture::class.java !in supported) {
-            main.postDelayed(recognizeRunnable, RECOGNIZE_DELAY_MS)
-            return
-        }
-        // Aim at the middle of the text line, at the line's horizontal position.
-        val point = android.graphics.PointF(stroke.screenBounds().centerX(), line.centerY())
-        val gesture = JoinOrSplitGesture.Builder()
-            .setJoinOrSplitPoint(point)
-            .setFallbackText(null)
-            .build()
-        ic.performHandwritingGesture(gesture, mainExecutor) { result ->
-            android.util.Log.d("Penscribe", "JoinOrSplitGesture $point -> result $result")
-            if (result == InputConnection.HANDWRITING_GESTURE_RESULT_SUCCESS) {
-                view.remove(listOf(stroke))
-                scheduleEndIfIdle(view)
-            } else {
-                // The field didn't take it, so treat the line as writing.
-                main.postDelayed(recognizeRunnable, RECOGNIZE_DELAY_MS)
-            }
-        }
-    }
-
-    private fun scheduleEndIfIdle(view: InkView) {
-        if (view.isEmpty && inFlight.isEmpty()) {
-            main.postDelayed(endSessionRunnable, END_SESSION_DELAY_MS)
+            scheduleRecognize(view)
         }
     }
 
@@ -470,6 +625,129 @@ class PenscribeIme : InputMethodService(), InkView.Listener {
             android.util.Log.d("Penscribe", "DeleteGesture $area -> result $result")
             if (result == InputConnection.HANDWRITING_GESTURE_RESULT_SUCCESS) onDeleted()
             else onNotDeleted(result)
+        }
+    }
+
+    // ---------------------------------------------------------------- space mark
+
+    /** Spaces drawn while earlier ink was still being recognised; typed once it's done. */
+    private var pendingSpaces = 0
+
+    private fun handleSpaceMark(view: InkView, mark: InkStroke) {
+        view.remove(listOf(mark))
+        val waiting = view.snapshot().any { it !in inFlight }
+        when {
+            waiting -> {
+                // Ink written before the mark: turn it into text first, then add the space.
+                pendingSpaces++
+                main.removeCallbacks(recognizeRunnable)
+                recognizePending(view)
+            }
+            inFlight.isNotEmpty() -> pendingSpaces++
+            view === padInk -> currentInputConnection?.commitText(" ", 1)
+            else -> {
+                insertSpaceAt(mark)
+                scheduleEndIfIdle(view)
+            }
+        }
+    }
+
+    private fun flushPendingSpaces() {
+        if (pendingSpaces == 0) return
+        currentInputConnection?.commitText(" ".repeat(pendingSpaces), 1)
+        pendingSpaces = 0
+    }
+
+    /**
+     * Inserts a space where the mark was drawn if that's inside the text, otherwise at the
+     * cursor (an empty field, or past the end of the text).
+     */
+    private fun insertSpaceAt(mark: InkStroke) {
+        val ic = currentInputConnection ?: return
+        val supported = currentInputEditorInfo?.supportedHandwritingGestures.orEmpty()
+        if (InsertGesture::class.java !in supported) {
+            ic.commitText(" ", 1)
+            return
+        }
+        val box = mark.screenBounds()
+        // Aim at the middle of the text line the mark sits on, if we know where it is.
+        val line = textLines.firstOrNull { box.centerY() > it.top && box.centerY() < it.bottom }
+        val point = PointF(box.centerX(), line?.centerY() ?: box.centerY())
+        val gesture = InsertGesture.Builder()
+            .setInsertionPoint(point)
+            .setTextToInsert(" ")
+            .setFallbackText(" ") // not over any text: type the space at the cursor instead
+            .build()
+        ic.performHandwritingGesture(gesture, mainExecutor) { result ->
+            android.util.Log.d("Penscribe", "InsertGesture $point -> result $result")
+            if (result != InputConnection.HANDWRITING_GESTURE_RESULT_SUCCESS &&
+                result != InputConnection.HANDWRITING_GESTURE_RESULT_FALLBACK
+            ) {
+                ic.commitText(" ", 1)
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- join / split
+
+    /** Screen rectangles of the field's visible lines of text, from the app. */
+    private var textLines: List<RectF> = emptyList()
+
+    /** Ask the field to keep us told where its lines of text are on screen. */
+    private fun requestLineBounds() {
+        textLines = emptyList()
+        currentInputConnection?.requestCursorUpdates(
+            InputConnection.CURSOR_UPDATE_IMMEDIATE or InputConnection.CURSOR_UPDATE_MONITOR,
+            InputConnection.CURSOR_UPDATE_FILTER_VISIBLE_LINE_BOUNDS,
+        )
+    }
+
+    override fun onUpdateCursorAnchorInfo(info: CursorAnchorInfo) {
+        // Line bounds are in the field's own coordinates; the matrix converts them to screen.
+        textLines = info.visibleLineBounds.map { line ->
+            RectF(line).also { info.matrix.mapRect(it) }
+        }
+    }
+
+    /**
+     * The text line a vertical stroke crosses, if the stroke is clearly inside it
+     * (not just before its first character or after its last).
+     */
+    private fun textLineUnder(stroke: InkStroke): RectF? {
+        val box = stroke.screenBounds()
+        val x = box.centerX()
+        val margin = 4f * resources.displayMetrics.density
+        val y = box.centerY()
+        return textLines.firstOrNull { line ->
+            // The stroke's middle must be on this line, so a tall "l" written on the
+            // next line down doesn't count just because its top clips this one.
+            x > line.left + margin && x < line.right - margin &&
+                y > line.top - line.height() * 0.5f && y < line.bottom + line.height() * 0.5f
+        }
+    }
+
+    private fun handleJoinOrSplit(view: InkView, stroke: InkStroke, line: RectF) {
+        val ic = currentInputConnection
+        val supported = currentInputEditorInfo?.supportedHandwritingGestures.orEmpty()
+        if (ic == null || JoinOrSplitGesture::class.java !in supported) {
+            scheduleRecognize(view)
+            return
+        }
+        // Aim at the middle of the text line, at the line's horizontal position.
+        val point = PointF(stroke.screenBounds().centerX(), line.centerY())
+        val gesture = JoinOrSplitGesture.Builder()
+            .setJoinOrSplitPoint(point)
+            .setFallbackText(null)
+            .build()
+        ic.performHandwritingGesture(gesture, mainExecutor) { result ->
+            android.util.Log.d("Penscribe", "JoinOrSplitGesture $point -> result $result")
+            if (result == InputConnection.HANDWRITING_GESTURE_RESULT_SUCCESS) {
+                view.remove(listOf(stroke))
+                scheduleEndIfIdle(view)
+            } else {
+                // The field didn't take it, so treat the line as writing.
+                scheduleRecognize(view)
+            }
         }
     }
 

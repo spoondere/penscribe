@@ -17,9 +17,15 @@ import android.view.View
 class InkView(context: Context) : View(context) {
 
     interface Listener {
-        fun onStrokeStarted()
-        fun onStrokeFinished(stroke: InkStroke)
+        fun onStrokeStarted(view: InkView)
+        fun onStrokeFinished(view: InkView, stroke: InkStroke)
     }
+
+    /**
+     * Ignore finger touches and only ink with the pen. Used by the floating pad, so a hand
+     * resting on the pad doesn't draw.
+     */
+    var stylusOnly = false
 
     var listener: Listener? = null
 
@@ -115,6 +121,12 @@ class InkView(context: Context) : View(context) {
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (stylusOnly && event.actionMasked == MotionEvent.ACTION_DOWN) {
+            val tool = event.getToolType(0)
+            if (tool != MotionEvent.TOOL_TYPE_STYLUS && tool != MotionEvent.TOOL_TYPE_ERASER) {
+                return false
+            }
+        }
         if (showDiagnostics) recordDiagnostics(event)
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -127,7 +139,7 @@ class InkView(context: Context) : View(context) {
                 }
                 holdAnchorX = Float.NaN // force the first trackHold to start the timer
                 trackHold(localX(event, event.x), localY(event, event.y))
-                listener?.onStrokeStarted()
+                listener?.onStrokeStarted(this)
             }
 
             MotionEvent.ACTION_MOVE -> {
@@ -150,7 +162,7 @@ class InkView(context: Context) : View(context) {
                 stroke.add(localX(event, event.x), localY(event, event.y), event.eventTime)
                 current = null
                 strokes.add(stroke)
-                listener?.onStrokeFinished(stroke)
+                listener?.onStrokeFinished(this, stroke)
             }
 
             MotionEvent.ACTION_CANCEL -> {

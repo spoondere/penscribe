@@ -43,6 +43,19 @@ class SettingsActivity : Activity() {
             recognizer.prepare(tag)
         }
 
+        findViewById<android.widget.CheckBox>(R.id.floating_pad).apply {
+            isChecked = Prefs.floatingPad(this@SettingsActivity)
+            setOnCheckedChangeListener { _, on -> Prefs.setFloatingPad(this@SettingsActivity, on) }
+        }
+        findViewById<android.widget.RadioGroup>(R.id.password_mode).apply {
+            check(
+                if (Prefs.passwordUsesKeypad(this@SettingsActivity)) R.id.password_keypad
+                else R.id.password_system
+            )
+            setOnCheckedChangeListener { _, id ->
+                Prefs.setPasswordUsesKeypad(this@SettingsActivity, id == R.id.password_keypad)
+            }
+        }
         findViewById<android.widget.CheckBox>(R.id.diagnostics).apply {
             isChecked = Prefs.diagnostics(this@SettingsActivity)
             setOnCheckedChangeListener { _, on -> Prefs.setDiagnostics(this@SettingsActivity, on) }

@@ -19,6 +19,24 @@ Handwriting recognition runs on the device. Penscribe never sends what you write
 | **Vertical line** inside a word | Splits it (adds a space) |
 | **⊔ space mark**: down, across, **hold** at the bottom-right corner until an orange dot appears, then up | Types a space where you drew it, or at the cursor in an empty field. Without the hold it's read as a "u" |
 
+### Options
+
+On Penscribe's setup screen:
+
+- **Floating writing pad.** Tapping a text field opens a writing pad you can drag anywhere by
+  its header, instead of the bottom bar. Useful when a field sits at the screen edge, under
+  your hand, or somewhere awkward to write. Text goes in at the cursor. On the pad, scratching
+  over ink rubs it out, scratching an empty pad deletes the last word, and the ⊔ mark types a
+  space. The pad only inks with the pen, so a resting hand doesn't draw. Writing directly in
+  fields still works while the pad is on.
+- **Password fields.** Android doesn't allow pen writing in password fields, so choose what
+  Penscribe does there:
+  - **Penscribe's typing keypad** (default): a plain keypad with letters, numbers and
+    symbols, or a number pad for PINs. Penscribe stays your keyboard, so the pen is back as
+    soon as you leave the field. No suggestions, and nothing typed is stored.
+  - **Switch to my other keyboard:** hands over to the keyboard you used before Penscribe.
+    Android doesn't let Penscribe switch itself back, so you return to it yourself.
+
 ## Requirements
 
 - **Android 14 or newer.** Pen writing in text fields was added in Android 14.
@@ -68,6 +86,12 @@ Turn on **Show pen diagnostics** at the bottom of the setup screen. While writin
 crosshair marks where Android reports the pen, with the coordinates, and each gesture-shaped
 stroke pops up what Penscribe measured (direction changes, corner hold time). Please include
 these in bug reports.
+
+**After typing a password, I'm still on the other keyboard.**
+That happens with the "switch to my other keyboard" option: Android doesn't let a keyboard
+switch back by itself once it has handed over. Use the other keyboard's switch key (the globe
+or keyboard icon) or the keyboard button in the navigation bar, or choose Penscribe's typing
+keypad on the setup screen instead.
 
 **Nothing happens in a particular app.**
 Apps that draw their own text fields (some Flutter apps, games, some web editors) don't
@@ -120,19 +144,23 @@ support pen writing or editing gestures. That has to be fixed in the app.
      bounds), so a line anywhere else stays an "l", "I" or "1".
    - A **⊔** with a 300 ms hold at its corner sends `InsertGesture` with a space, falling back
      to the cursor when it's not over text.
-5. 1.5 s after the last stroke, the session ends and the pen goes back to tapping and scrolling.
+5. The **floating pad** is the keyboard's own view, in a keyboard window stretched to cover
+   the screen. `onComputeInsets` reports that the keyboard takes up no space (so the app isn't
+   resized) and that only the pad's rectangle is touchable, so everything else reaches the app.
+6. 1.5 s after the last stroke, the session ends and the pen goes back to tapping and scrolling.
 
 ### Project structure
 
 | File | What it does |
 |---|---|
-| `PenscribeIme.kt` | The keyboard service: handwriting session, timing, recognition, gestures |
+| `PenscribeIme.kt` | The keyboard service: handwriting session, floating pad, password keypad or hand-off, recognition, gestures |
 | `InkView.kt` | Draws the ink, records strokes, shows the hold dot and diagnostics |
 | `InkStroke.kt` | One pen stroke: points, timings, bounds |
 | `InkRecognizer.kt` | ML Kit wrapper: model download and recognition |
 | `ScratchDetector.kt` | Recognises gesture strokes from their shape |
+| `PasswordKeypad.kt` | The typing keypad for password fields |
 | `Spacing.kt` | Decides when a recognised word needs a space before it |
-| `SettingsActivity.kt` | Setup checklist, language, diagnostics switch and a box to try writing in |
+| `SettingsActivity.kt` | Setup checklist, language, options and a box to try writing in |
 | `Prefs.kt` | Saved settings |
 
 ### Tuning

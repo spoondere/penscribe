@@ -82,6 +82,57 @@
             android:inputType="textMultiLine|textCapSentences"
             android:textColor="@color/ink"
             android:textSize="20sp" />
+        <EditText
+            android:id="@+id/playground_password"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/field"
+            android:fontFamily="monospace"
+            android:hint="A password field, to try the password option"
+            android:importantForAutofill="no"
+            android:inputType="textPassword"
+            android:textColor="@color/ink" />
+
+        <TextView style="@style/StepTitle" android:text="Options" />
+        <CheckBox
+            android:id="@+id/floating_pad"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:buttonTint="@color/accent"
+            android:fontFamily="monospace"
+            android:text="Floating writing pad: tapping a text field opens a pad you can drag anywhere, for fields near the screen edge or in awkward spots"
+            android:textColor="@color/ink"
+            android:textSize="14sp" />
+        <TextView
+            style="@style/Body"
+            android:layout_marginTop="16dp"
+            android:text="Password fields (Android doesn't allow pen writing in them):"
+            android:textColor="@color/ink" />
+        <RadioGroup
+            android:id="@+id/password_mode"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content">
+            <RadioButton
+                android:id="@+id/password_keypad"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:buttonTint="@color/accent"
+                android:fontFamily="monospace"
+                android:text="Penscribe's typing keypad (Penscribe stays your keyboard)"
+                android:textColor="@color/ink"
+                android:textSize="14sp" />
+            <RadioButton
+                android:id="@+id/password_system"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:buttonTint="@color/accent"
+                android:fontFamily="monospace"
+                android:text="Switch to my other keyboard (switch back to Penscribe yourself afterwards)"
+                android:textColor="@color/ink"
+                android:textSize="14sp" />
+        </RadioGroup>
 
         <TextView style="@style/StepTitle" android:text="Troubleshooting" />
         <CheckBox
