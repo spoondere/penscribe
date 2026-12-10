@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shown when a text field is tapped with a finger. Pen writing never needs it. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@color/paper"
+    android:gravity="center_vertical"
+    android:orientation="horizontal"
+    android:padding="8dp">
+
+    <TextView
+        android:id="@+id/status"
+        android:layout_width="0dp"
+        android:layout_height="wrap_content"
+        android:layout_weight="1"
+        android:fontFamily="monospace"
+        android:paddingStart="8dp"
+        android:text="✎ Write in any text field"
+        android:textColor="@color/ink"
+        android:textSize="14sp" />
+
+    <Button
+        android:id="@+id/key_space"
+        style="@style/BarKey"
+        android:text="space" />
+
+    <Button
+        android:id="@+id/key_delete"
+        style="@style/BarKey"
+        android:text="⌫" />
+
+    <Button
+        android:id="@+id/key_enter"
+        style="@style/BarKey"
+        android:text="↵" />
+
+    <Button
+        android:id="@+id/key_switch"
+        style="@style/BarKey"
+        android:background="@drawable/button_accent"
+        android:text="⌨" />
+</LinearLayout>

@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="utf-8"?>
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:fillViewport="true">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:padding="32dp">
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:text="Penscribe"
+            android:textColor="@color/ink"
+            android:textSize="34sp"
+            android:textStyle="bold" />
+
+        <TextView
+            style="@style/Body"
+            android:text="Write with your pen straight into any text field." />
+
+        <TextView
+            android:id="@+id/health"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:background="@drawable/field"
+            android:fontFamily="monospace"
+            android:lineSpacingExtra="4dp"
+            android:textColor="@color/ink"
+            android:textSize="14sp" />
+
+        <TextView style="@style/StepTitle" android:text="1 · Turn on the keyboard" />
+        <TextView style="@style/Body" android:text="Enable Penscribe in your keyboard list. Android will warn that keyboards can read what you type: Penscribe only reads your pen strokes and never sends text anywhere." />
+        <Button android:id="@+id/btn_enable" style="@style/ActionButton" android:text="Open keyboard settings" />
+
+        <TextView style="@style/StepTitle" android:text="2 · Make it the active keyboard" />
+        <Button android:id="@+id/btn_pick" style="@style/ActionButton" android:text="Choose keyboard" />
+
+        <TextView style="@style/StepTitle" android:text="3 · Handwriting language" />
+        <TextView style="@style/Body" android:text="A language tag, for example en-US, en-GB or ms. The model (about 20 MB) downloads once." />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+            <EditText
+                android:id="@+id/language"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:background="@drawable/field"
+                android:fontFamily="monospace"
+                android:inputType="text"
+                android:singleLine="true"
+                android:textColor="@color/ink" />
+            <Button
+                android:id="@+id/btn_language"
+                style="@style/ActionButton"
+                android:layout_marginStart="12dp"
+                android:layout_marginTop="0dp"
+                android:text="Save" />
+        </LinearLayout>
+        <TextView android:id="@+id/model_status" style="@style/Body" />
+
+        <TextView style="@style/StepTitle" android:text="4 · Try it" />
+        <TextView style="@style/Body" android:text="Write a word in the box with your pen and pause. Scribble back and forth over a word to delete it." />
+        <EditText
+            android:id="@+id/playground"
+            android:layout_width="match_parent"
+            android:layout_height="220dp"
+            android:layout_marginTop="8dp"
+            android:background="@drawable/field"
+            android:fontFamily="monospace"
+            android:gravity="top|start"
+            android:inputType="textMultiLine|textCapSentences"
+            android:textColor="@color/ink"
+            android:textSize="20sp" />
+
+        <TextView style="@style/StepTitle" android:text="Troubleshooting" />
+        <CheckBox
+            android:id="@+id/diagnostics"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:buttonTint="@color/accent"
+            android:fontFamily="monospace"
+            android:text="Show pen diagnostics while writing (crosshair at the pen position, plus coordinates)"
+            android:textColor="@color/ink"
+            android:textSize="14sp" />
+    </LinearLayout>
+</ScrollView>
